@@ -625,7 +625,13 @@ const NS_SYNC = {
       const sel=await db.from('user_state').select('state,updated_at').eq('user_id',uid).maybeSingle();
       if(sel.error) throw sel.error;
       const row=sel.data||null, remote=(row&&row.state)||{};
+      const wasPro=this.remotePro;
       this.remotePro=!!remote.pro;
+      /* v2.3 fix: entitlement changes must re-render every tier-gated surface —
+         otherwise a Pro purchase confirmed by a background sync (not the
+         immediate post-checkout return) never clears the lock badges /
+         Upgrade prompts until something else happens to re-render them. */
+      if(this.remotePro!==wasPro){ try{ renderAll(); }catch(e){} }
       /* 2 — settings & streak merge */
       const localTs=Number(localStorage.ns_state_ts||0);
       const remoteTs=row?Date.parse(row.updated_at):0;
