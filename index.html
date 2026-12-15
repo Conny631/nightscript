@@ -1081,7 +1081,7 @@ function closeRec(){
 }
 
 /* ========================= AUDIO ENGINE ========================= */
-const eng={ctx:null,running:false,master:null,beatGain:null,noiseGain:null,oscL:null,oscR:null,noiseSrc:null,
+const eng={ctx:null,running:false,master:null,beatGain:null,voiceGain:null,noiseGain:null,oscL:null,oscR:null,noiseSrc:null,voiceSrc:null,
            timers:[],tick:null,start:0,playlist:[],idx:0,fading:false,wl:null,lastUrl:null};
 function beatGainVal(){return (S.beatVol/100)*0.22;}   // keep beats subtle even at 100%
 function noiseGainVal(){return S.noise?0.045:0;}
@@ -1092,6 +1092,10 @@ async function beginSession(){
  eng.ctx=new AC(); await eng.ctx.resume();
  const ctx=eng.ctx, t0=ctx.currentTime;
  eng.master=ctx.createGain(); eng.master.gain.value=1; eng.master.connect(ctx.destination);
+ // --- voice mantra playback runs through a GainNode, not <audio>.volume: iOS Safari
+ //     ignores the HTMLMediaElement volume property, which was silently breaking the
+ //     Voice slider on iPhone. Route through Web Audio instead (same trick as Beats). ---
+ eng.voiceGain=ctx.createGain(); eng.voiceGain.gain.value=S.voiceVol/100; eng.voiceGain.connect(eng.master);
  // --- binaural pair ---
  eng.beatGain=ctx.createGain(); eng.beatGain.gain.value=beatGainVal(); eng.beatGain.connect(eng.master);
  const panL=ctx.createStereoPanner(); panL.pan.value=-1; panL.connect(eng.beatGain);
@@ -1118,7 +1122,7 @@ async function beginSession(){
  eng.running=true; eng.fading=false; eng.playlist=on; eng.idx=0; eng.start=Date.now();
  $('sesInfo').textContent=PRESETS[presetKey].name+'  ·  '+on.length+' mantra'+(on.length>1?'s':'')+'  ·  '+(T==='∞'?'all night':T+' min');
  $('sesVoice').value=S.voiceVol; $('sesBeat').value=S.beatVol;
- $('sesVoice').oninput=e=>{S.voiceVol=+e.target.value;saveS();$('voicePlayer').volume=S.voiceVol/100;};
+ $('sesVoice').oninput=e=>{S.voiceVol=+e.target.value;saveS(); if(eng.voiceGain)eng.voiceGain.gain.value=S.voiceVol/100;};
  $('sesBeat').oninput=e=>{S.beatVol=+e.target.value;saveS(); if(eng.beatGain)eng.beatGain.gain.value=beatGainVal();};
  $('session').classList.add('show');
  eng.tick=setInterval(()=>{$('sesElapsed').textContent=fmt((Date.now()-eng.start)/1000);},1000);
@@ -1132,17 +1136,20 @@ async function beginSession(){
  }
  playNextMantra();
 }
-function playNextMantra(){
+async function playNextMantra(){
  if(!eng.running)return;
  const r=eng.playlist[eng.idx % eng.playlist.length]; eng.idx++;
- const a=$('voicePlayer');
- if(eng.lastUrl)URL.revokeObjectURL(eng.lastUrl);
- eng.lastUrl=URL.createObjectURL(r.blob);
- a.src=eng.lastUrl; a.volume=(S.voiceVol/100)*(eng.fading?eng.fadeK:1);
  $('sesMantra').textContent='“'+r.text+'”';
- a.onended=()=>{ eng.timers.push(setTimeout(playNextMantra, S.gap*1000)); };
- a.onerror=()=>{ eng.timers.push(setTimeout(playNextMantra, 1500)); };
- a.play().catch(()=>{ eng.timers.push(setTimeout(playNextMantra, 1500)); });
+ try{
+   if(!r._buf){ const arr=await r.blob.arrayBuffer(); r._buf=await eng.ctx.decodeAudioData(arr); }
+   if(!eng.running)return;   // session may have ended while decoding
+   const src=eng.ctx.createBufferSource(); src.buffer=r._buf; src.connect(eng.voiceGain);
+   eng.voiceSrc=src;
+   src.onended=()=>{ if(eng.running) eng.timers.push(setTimeout(playNextMantra, S.gap*1000)); };
+   src.start();
+ }catch(e){
+   eng.timers.push(setTimeout(playNextMantra, 1500));
+ }
 }
 function fadeOut(sec){
  if(!eng.running||eng.fading)return;
@@ -1152,7 +1159,6 @@ function fadeOut(sec){
    if(!eng.running){clearInterval(h);return;}
    eng.fadeK=Math.max(0,eng.fadeK-step);
    if(eng.master)eng.master.gain.value=eng.fadeK;
-   $('voicePlayer').volume=(S.voiceVol/100)*eng.fadeK;
    if(eng.fadeK<=0)clearInterval(h);
  },250);
  eng.timers.push(h);
@@ -1162,7 +1168,7 @@ function endSession(natural){
  eng.running=false;
  eng.timers.forEach(t=>{clearTimeout(t);clearInterval(t);}); eng.timers=[];
  if(eng.tick)clearInterval(eng.tick);
- const a=$('voicePlayer'); a.pause(); a.onended=null; a.src='';
+ try{ if(eng.voiceSrc){ eng.voiceSrc.onended=null; eng.voiceSrc.stop(); } }catch(e){}
  try{eng.oscL.stop();eng.oscR.stop();eng.noiseSrc.stop();}catch(e){}
  if(eng.ctx){try{eng.ctx.close();}catch(e){}}
  if(eng.wl){try{eng.wl.release();}catch(e){} eng.wl=null;}
